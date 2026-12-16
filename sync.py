@@ -248,12 +248,66 @@ def publish(out, meta):
              "-f", "make_latest=true", "--jq", ".html_url"))
 
 
+def pull_release(base):
+    mode = os.environ.get("UPDATE_SOURCE", "auto")
+    root = os.environ.get("R2_BASE_URL", "https://pub-3e492f5562f740319ec376b52556534c.r2.dev").rstrip("/")
+    if mode not in ("r2", "auto", "github") or not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?(?:/[a-zA-Z0-9._~-]+)*", root):
+        raise ValueError("无效的更新源")
+    mirror = root + "/geoip-database/"
+    github = f"https://github.com/{REPO}/releases/"
+
+    def download(route, backup, path):
+        if mode != "github":
+            try:
+                get(mirror + route, path, LIMIT)
+                return
+            except subprocess.CalledProcessError:
+                if mode == "r2":
+                    raise
+        get(github + backup, path, LIMIT)
+
+    with tempfile.TemporaryDirectory(dir=base) as temp:
+        work = Path(temp)
+        download("latest/" + INDEX, "latest/download/" + INDEX, work / INDEX)
+        meta = json.loads((work / INDEX).read_bytes())
+        tag = meta["version"]
+        if not re.fullmatch(r"db-[0-9]{8}-[0-9]{6}-[a-f0-9]{10}", tag):
+            raise ValueError("数据库版本格式无效")
+        out = base / tag
+        if out.is_symlink():
+            raise ValueError("版本目录不可为符号链接")
+        if out.exists():
+            verify(out)
+            if sha(out / INDEX) != sha(work / INDEX):
+                raise ValueError("同一版本清单不一致")
+        else:
+            for name in ASSETS:
+                if name != INDEX:
+                    download(f"releases/{tag}/{name}", f"download/{tag}/{name}", work / name)
+            verify(work)
+            # Keep the staging directory alive until the atomic rename.
+            work.rename(out)
+        with tempfile.TemporaryDirectory(dir=base) as tmp:
+            pointer = Path(tmp) / "latest"
+            pointer.symlink_to(tag, target_is_directory=True)
+            pointer.replace(base / "latest")
+        print(out)
+
+
 def main():
     parser = argparse.ArgumentParser(description="同步全球地域数据库")
     parser.add_argument("--verify", type=Path, help="仅离线校验指定版本目录")
     parser.add_argument("--publish", action="store_true", help="仅供指定公开仓库 GitHub Actions 使用")
     parser.add_argument("--rebuild", action="store_true", help="重新下载校验，内容相同仍不重复发布")
+    parser.add_argument("--from-r2", action="store_true", help="下载并校验已发布数据库，默认 R2 优先")
     args = parser.parse_args()
+    if args.from_r2:
+        if args.publish or args.verify or args.rebuild:
+            parser.error("--from-r2 不与构建、发布或校验选项混用")
+        base = ROOT / "dist"
+        base.mkdir(exist_ok=True)
+        pull_release(base)
+        return
     if args.verify:
         verify(args.verify)
         return

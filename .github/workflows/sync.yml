@@ -71,9 +71,13 @@ jobs:
           TAG: ${{ needs.sync.outputs.tag }}
         run: |
           set -euo pipefail
-          stable=$(gh release view "$TAG" --json isDraft,isPrerelease --jq '(.isDraft or .isPrerelease) | not')
-          echo "stable=$stable" >> "$GITHUB_OUTPUT"
+          gh release view "$TAG" --json tagName,isDraft,isPrerelease > metadata.json
+          jq -e --arg tag "$TAG" '(.tagName == $tag) and (.isDraft == false)' metadata.json
+          echo "stable=$(jq '.isPrerelease | not' metadata.json)" >> "$GITHUB_OUTPUT"
           gh release download "$TAG" --dir assets
+          (cd assets && sha256sum -- *) | jq -Rn '[inputs | capture("^(?<hash>[a-f0-9]{64})  (?<name>.+)$") |
+            {name, digest: ("sha256:" + .hash)}]' > digests.json
+          jq -c --slurpfile files digests.json '{tag_name:.tagName,draft:.isDraft,prerelease:.isPrerelease,assets:$files[0]}' metadata.json > release.json
 
       - name: Upload release assets to Cloudflare R2
         shell: bash
@@ -89,8 +93,9 @@ jobs:
           set -euo pipefail
           : "${AWS_ACCESS_KEY_ID:?Missing R2_ACCESS_KEY_ID}" "${AWS_SECRET_ACCESS_KEY:?Missing R2_SECRET_ACCESS_KEY}"
           : "${R2_BUCKET:?Missing R2_BUCKET}" "${R2_ENDPOINT:?Missing R2_ENDPOINT}"
-          aws s3 cp assets/ "s3://$R2_BUCKET/$PROJECT/releases/$TAG/" \
-            --recursive --no-follow-symlinks --no-progress --endpoint-url "$R2_ENDPOINT"
+          dest="s3://$R2_BUCKET/$PROJECT/releases/$TAG/"
+          aws s3 cp assets/ "$dest" --recursive --no-follow-symlinks --no-progress --endpoint-url "$R2_ENDPOINT"
+          aws s3 cp release.json "${dest}release.json" --endpoint-url "$R2_ENDPOINT"
 
   latest-r2:
     needs: mirror-r2
@@ -113,7 +118,8 @@ jobs:
           echo "TAG=$tag" >> "$GITHUB_ENV"
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir assets
           (cd assets && sha256sum -- *) > checksums
-          echo "COUNT=$(wc -l < checksums)" >> "$GITHUB_ENV"
+          jq -Rnc --arg tag "$tag" '{tag_name:$tag,draft:false,prerelease:false,assets:
+            [inputs | capture("^(?<hash>[a-f0-9]{64})  (?<name>.+)$") | {name,digest:("sha256:" + .hash)}]}' < checksums > release.json
 
       - name: Update latest and verify uploaded assets
         env:
@@ -126,7 +132,10 @@ jobs:
           set -euo pipefail
           : "${R2_BUCKET:?}" "${R2_ENDPOINT:?}" "${AWS_ACCESS_KEY_ID:?}" "${AWS_SECRET_ACCESS_KEY:?}"
           dest="s3://$R2_BUCKET/${GITHUB_REPOSITORY#*/}/latest/"
-          aws s3 cp assets/ "$dest" --recursive --no-follow-symlinks --no-progress --endpoint-url "$R2_ENDPOINT"
+          aws s3 cp assets/ "$dest" --recursive --exclude latest.json --no-follow-symlinks --no-progress --endpoint-url "$R2_ENDPOINT"
+          aws s3 cp assets/latest.json "${dest}latest.json" --cache-control no-cache --endpoint-url "$R2_ENDPOINT"
           aws s3 cp "$dest" readback/ --recursive --no-progress --endpoint-url "$R2_ENDPOINT"
           (cd readback && sha256sum -c ../checksums)
-          echo "Verified $COUNT files for $TAG in $dest" >> "$GITHUB_STEP_SUMMARY"
+          aws s3 cp release.json "${dest}release.json" --cache-control no-cache --endpoint-url "$R2_ENDPOINT"
+          aws s3 cp "${dest}release.json" - --endpoint-url "$R2_ENDPOINT" | cmp - release.json
+          echo "Verified $TAG in $dest" >> "$GITHUB_STEP_SUMMARY"

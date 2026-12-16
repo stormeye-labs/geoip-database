@@ -2,6 +2,17 @@
 
 提供全球 IP 归属查询 CSV 和按国家及地区拆分的 CIDR。两类文件由同一批 IPv4、IPv6 区间生成，共用地域修正。生成过程不需要服务器配置、访问日志或防火墙权限。
 
+## 本地更新
+
+在项目目录执行以下命令，可直接使用已发布的数据库，无需重新构建。
+
+    python3 sync.py --from-r2
+    python3 sync.py --verify dist/latest
+
+默认从 [R2 最新清单](https://pub-3e492f5562f740319ec376b52556534c.r2.dev/geoip-database/latest/latest.json) 得到版本，按 releases/<版本>/ 下载。校验两个压缩包、内部成员及 SHA-256 后才切换 dist/latest。相同版本复用已校验的目录。失败时保留原软链接。离线机器可复制完整版本目录，用 --verify 校验。
+
+UPDATE_SOURCE=auto 在下载失败时重试 GitHub Release。设为 r2 或 github 可固定来源，R2_BASE_URL 可指定 HTTPS 根地址。SHA-256 用于检测损坏，不能替代签名。下面的源数据构建与定时发布仍从原始上游获取数据。
+
 ## 本地使用
 
 需要 Linux 或 macOS、Python 3.11+、curl 7.84+ 和系统 CA。Python 只使用标准库。在仓库根目录执行：
