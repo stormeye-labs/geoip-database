@@ -1,0 +1,51 @@
+name: Sync GeoIP database
+
+on:
+  schedule:
+    # UTC+8 01:17, 03:17, 09:17, 15:17, 21:17
+    - cron: '17 1,7,13,17,19 * * *'
+  push:
+    branches: [main]
+    paths:
+      - '*.py'
+      - 'overrides/**'
+      - '.github/workflows/sync.yml'
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: 重新下载和校验数据（相同内容不重复发布）
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest -v
+
+  sync:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'stormeye-labs/geoip-database'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: geoip-database-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate, build and publish only on change
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 sync.py --publish ${{ inputs.rebuild && '--rebuild' || '' }}
