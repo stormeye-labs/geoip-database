@@ -284,6 +284,9 @@ def main():
         (work / "release").rename(out)
         if args.publish:
             publish(out, meta)
+            if output := os.environ.get("GITHUB_OUTPUT"):
+                with open(output, "a", encoding="utf-8") as stream:
+                    print(f"tag={tag}", file=stream)
         else:
             pointer = work / "latest"
             pointer.symlink_to(tag, target_is_directory=True)
